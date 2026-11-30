@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IncidentTracker - Examen TP DevSecOps</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #0b1220; color: #e6edf3; font-family: "Segoe UI", Roboto, Arial, sans-serif; }
+    header { padding: 28px 24px 18px; border-bottom: 1px solid #1f2d4d; background: #0f172a; }
+    header h1 { margin: 0 0 6px; font-size: 24px; }
+    header p { margin: 0; color: #8b949e; font-size: 14px; }
+    header .tag { color: #3fb950; font-family: Consolas, monospace; font-size: 13px; }
+    main { max-width: 980px; margin: 0 auto; padding: 24px; }
+    section { background: #111a2e; border: 1px solid #1f2d4d; border-radius: 12px; padding: 20px; margin-bottom: 20px; }
+    h2 { margin: 0 0 14px; font-size: 17px; color: #58a6ff; }
+    .stats { display: flex; flex-wrap: wrap; gap: 12px; }
+    .stat { flex: 1 1 120px; background: #16233f; border: 1px solid #284070; border-radius: 10px; padding: 12px 14px; }
+    .stat b { display: block; font-size: 24px; }
+    .stat span { color: #8b949e; font-size: 12px; }
+    form { display: grid; gap: 10px; }
+    input, textarea, select, button {
+      font: inherit; padding: 9px 12px; border-radius: 8px; border: 1px solid #284070; background: #0b1220; color: #e6edf3;
+    }
+    button { cursor: pointer; background: #1f6feb; border-color: #1f6feb; color: #fff; }
+    button:hover { background: #388bfd; }
+    button.danger { background: #da3633; border-color: #da3633; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid #1f2d4d; vertical-align: top; }
+    th { color: #8b949e; font-weight: 500; }
+    .sev { padding: 2px 9px; border-radius: 999px; font-size: 12px; border: 1px solid; }
+    .sev-LOW { color: #3fb950; border-color: #3fb950; }
+    .sev-MEDIUM { color: #d29922; border-color: #d29922; }
+    .sev-HIGH { color: #f0883e; border-color: #f0883e; }
+    .sev-CRITICAL { color: #f85149; border-color: #f85149; }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .actions button, .actions select { padding: 5px 9px; font-size: 13px; }
+    #message { min-height: 20px; margin-top: 8px; font-size: 13px; color: #f85149; }
+    .links a { color: #58a6ff; margin-right: 14px; font-size: 14px; }
+    .muted { color: #8b949e; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="tag">&gt; incidenttracker / status: running</div>
+    <h1>Bienvenue dans le projet pour examen TP DevSecOps</h1>
+    <p>Ali Derouiche - 5ème année Génie Informatique - Spécialité Cybersécurité - Groupe A</p>
+  </header>
+
+  <main>
+    <section>
+      <h2>Tableau de bord</h2>
+      <div class="stats" id="stats"></div>
+    </section>
+
+    <section>
+      <h2>Déclarer un incident de sécurité</h2>
+      <form id="incident-form">
+        <input id="title" placeholder="Titre (3 à 100 caractères)" maxlength="100" required>
+        <textarea id="description" placeholder="Description (500 caractères max)" maxlength="500" rows="3"></textarea>
+        <select id="severity">
+          <option value="LOW">LOW</option>
+          <option value="MEDIUM" selected>MEDIUM</option>
+          <option value="HIGH">HIGH</option>
+          <option value="CRITICAL">CRITICAL</option>
+        </select>
+        <button type="submit">Ajouter l'incident</button>
+      </form>
+      <div id="message"></div>
+    </section>
+
+    <section>
+      <h2>Liste des incidents</h2>
+      <table>
+        <thead>
+          <tr><th>#</th><th>Titre</th><th>Sévérité</th><th>Statut</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </section>
+
+    <section class="links">
+      <h2>Supervision</h2>
+      <a href="/actuator/health">Health</a>
+      <a href="/actuator/prometheus">Métriques Prometheus</a>
+      <a href="/api/incidents">API JSON</a>
+      <p class="muted">Pipeline : Gitleaks, SonarCloud, Docker, Trivy, Docker Hub, Prometheus, Grafana.</p>
+    </section>
+  </main>
+
+  <script>
+    const API = '/api/incidents';
+    const STATUSES = ['OPEN', 'IN_PROGRESS', 'RESOLVED'];
+
+    function el(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    }
+
+    function showMessage(text) {
+      document.getElementById('message').textContent = text || '';
+    }
+
+    async function request(url, options) {
+      const response = await fetch(url, options);
+      if (response.status === 204) return null;
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Erreur ' + response.status);
+      return data;
+    }
+
+    async function loadStats() {
+      const stats = await request(API + '/stats');
+      const box = document.getElementById('stats');
+      box.replaceChildren();
+      const items = [['Total', stats.total], ['Non résolus', stats.open]];
+      Object.entries(stats.bySeverity).forEach(([name, count]) => items.push([name, count]));
+      items.forEach(([label, value]) => {
+        const card = el('div', undefined, 'stat');
+        card.append(el('b', String(value)), el('span', label));
+        box.append(card);
+      });
+    }
+
+    async function loadIncidents() {
+      const incidents = await request(API);
+      const body = document.getElementById('rows');
+      body.replaceChildren();
+      incidents.forEach(incident => {
+        const row = el('tr');
+        const titleCell = el('td');
+        titleCell.append(el('div', incident.title));
+        if (incident.description) titleCell.append(el('div', incident.description, 'muted'));
+
+        const sevCell = el('td');
+        sevCell.append(el('span', incident.severity, 'sev sev-' + incident.severity));
+
+        const select = document.createElement('select');
+        STATUSES.forEach(s => {
+          const option = el('option', s);
+          option.value = s;
+          option.selected = s === incident.status;
+          select.append(option);
+        });
+        select.addEventListener('change', () => changeStatus(incident.id, select.value));
+
+        const remove = el('button', 'Supprimer', 'danger');
+        remove.addEventListener('click', () => removeIncident(incident.id));
+
+        const actions = el('div', undefined, 'actions');
+        actions.append(select, remove);
+        const actionCell = el('td');
+        actionCell.append(actions);
+
+        const statusCell = el('td', incident.status);
+        row.append(el('td', String(incident.id)), titleCell, sevCell, statusCell, actionCell);
+        body.append(row);
+      });
+    }
+
+    async function refresh() {
+      try {
+        await Promise.all([loadStats(), loadIncidents()]);
+      } catch (e) {
+        showMessage(e.message);
+      }
+    }
+
+    async function changeStatus(id, status) {
+      try {
+        await request(API + '/' + id + '/status', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status })
+        });
+        showMessage('');
+      } catch (e) {
+        showMessage(e.message);
+      }
+      refresh();
+    }
+
+    async function removeIncident(id) {
+      try {
+        await request(API + '/' + id, { method: 'DELETE' });
+        showMessage('');
+      } catch (e) {
+        showMessage(e.message);
+      }
+      refresh();
+    }
+
+    document.getElementById('incident-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      try {
+        await request(API, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: document.getElementById('title').value,
+            description: document.getElementById('description').value,
+            severity: document.getElementById('severity').value
+          })
+        });
+        event.target.reset();
+        document.getElementById('severity').value = 'MEDIUM';
+        showMessage('');
+      } catch (e) {
+        showMessage(e.message);
+      }
+      refresh();
+    });
+
+    refresh();
+  </script>
+</body>
+</html>
